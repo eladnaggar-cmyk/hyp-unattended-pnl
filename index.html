@@ -164,6 +164,7 @@
                         year, 
                         base: endD + endM, 
                         totalRev, gp, revHw, revRecur: revSaaS + revProc, 
+                        costHw, costOp,
                         hrCost: annualHrCost, ebitda,
                         margin: totalRev > 0 ? (ebitda/totalRev)*100 : 0 
                     };
@@ -298,24 +299,25 @@
                         <div className="xl:col-span-8 space-y-6">
                             
                             {/* Summary Cards */}
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                                <SummaryCard label="מצבת מכשירים" value={(currentResult?.base || 0).toLocaleString()} sub={`סוף שנה ${selectedYear}`} color="blue" icon="activity" />
-                                <SummaryCard label="EBITDA שנתי" value={formatILS(currentResult?.ebitda || 0)} sub={`ביצועי שנה ${selectedYear}`} color="green" icon="dollar-sign" />
-                                <SummaryCard label="רווח גולמי מצטבר" value={formatILS(pnlResults.slice(0, selectedYear).reduce((a,b)=>a+b.gp, 0))} sub={`Y1 עד Y${selectedYear}`} color="amber" icon="pie-chart" />
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-right">
+                                <SummaryCard label="מצבת מכשירים סופי" value={(pnlData[4]?.base || 0).toLocaleString()} sub="סוף שנה 5" icon="tablet" color="blue" />
+                                <SummaryCard label="רווח גולמי מצטבר" value={formatILS(pnlData.reduce((a,b)=>a+b.gp,0))} sub="ל-5 שנים" icon="trending-up" color="green" />
+                                <SummaryCard label="Margin ממוצע" value={(pnlData.reduce((a,b)=>a+b.margin,0)/5).toFixed(1) + "%"} sub="אחוז מהמחזור" icon="percent" color="amber" />
                             </div>
 
                             {/* Consolidated P&L Table */}
                             <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
-                                <div className="p-5 bg-slate-50 border-b flex items-center justify-between">
-                                    <h3 className="font-bold text-slate-700 flex items-center gap-2">
-                                        <i data-lucide="layout-list" className="w-5 h-5 text-[#002B5C]"></i> דוח רווח והפסד רב-שנתי (אלפי ש"ח)
-                                    </h3>
+                                <div className="p-5 bg-[#002B5C] flex items-center justify-between border-b border-blue-900">
+                                    <div className="flex items-center gap-3 font-bold text-white uppercase italic">
+                                        <i data-lucide="layout-list" className="w-5 h-5 text-[#FFD700]"></i> תחזית P&L רב-שנתית (אלפי ש"ח)
+                                    </div>
+                                    <div className="text-[10px] text-blue-300 font-bold uppercase tracking-[0.3em]">Strategy Simulation v2.5</div>
                                 </div>
                                 <div className="overflow-x-auto">
                                     <table className="w-full text-sm text-right border-collapse">
                                         <thead>
-                                            <tr className="bg-slate-100 text-slate-500 text-[10px] font-black uppercase tracking-widest">
-                                                <th className="p-4 border-l text-right">סעיף תקציבי</th>
+                                            <tr className="bg-slate-50 text-slate-500 text-[10px] font-black uppercase tracking-widest">
+                                                <th className="p-4 border-l border-slate-100">סעיף תקציבי</th>
                                                 {[1, 2, 3, 4, 5].map(y => (
                                                     <th key={y} className={`p-4 text-center border-l ${selectedYear === y ? 'bg-blue-50 text-blue-900 border-x-2 border-blue-200' : ''}`}>
                                                         שנה {y}
@@ -324,36 +326,84 @@
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            <tr className="bg-blue-50/40 font-bold text-blue-900 border-b text-xs">
-                                                <td className="p-4 pr-6 italic">מצבת מכשירים (Installed Base)</td>
-                                                {pnlResults.map(d=><td key={d.year} className={`p-4 text-center font-black ${selectedYear === d.year ? 'bg-blue-50/80' : ''}`}>{d.base.toLocaleString()}</td>)}
-                                            </tr>
-                                            <tr className="border-b bg-slate-50/30 text-[10px] font-bold text-slate-400 uppercase tracking-widest"><td className="p-2 pr-4" colSpan="6">הכנסות (Revenue)</td></tr>
-                                            <tr className="border-b hover:bg-slate-50 transition-all text-xs text-slate-600">
-                                                <td className="p-3 pr-8">הכנסות חומרה (חד-פעמי)</td>
-                                                {pnlResults.map(d=><td key={d.year} className="p-3 text-center">{formatK(d.revHw)}</td>)}
-                                            </tr>
-                                            <tr className="border-b hover:bg-slate-50 transition-all text-xs text-slate-600">
-                                                <td className="p-3 pr-8">הכנסות חוזרות (SaaS + סליקה)</td>
-                                                {pnlResults.map(d=><td key={d.year} className="p-3 text-center">{formatK(d.revRecur)}</td>)}
-                                            </tr>
+                                            <TableRow label="מצבת מכשירים פעילים" data={pnlData.map(d=>d.base.toLocaleString())} bold bg="bg-blue-50/30" />
+                                            <TableRow label="הכנסות חומרה (חד-פעמי)" data={pnlData.map(d=>formatK(d.revHw))} />
+                                            <TableRow label="הכנסות Recurring (SaaS+Slik)" data={pnlData.map(d=>formatK(d.revRecur))} />
+                                            <TableRow label="סך הכנסות (Revenue)" data={pnlData.map(d=>formatK(d.totalRev))} bg="bg-slate-50/50" bold />
                                             
                                             <tr className="border-b bg-slate-50/30 text-[10px] font-bold text-slate-400 uppercase tracking-widest"><td className="p-2 pr-4" colSpan="6">הוצאות תפעול (OPEX)</td></tr>
                                             <tr className="border-b text-red-600/80 italic font-bold text-xs">
                                                 <td className="p-3 pr-8">שכר וכוח אדם (מעמס 30%)</td>
-                                                {pnlResults.map(d=><td key={d.year} className="p-3 text-center font-bold">{formatK(d.hrCost)}</td>)}
+                                                {pnlData.map(d=><td key={d.year} className="p-3 text-center font-bold">{formatK(d.hrCost)}</td>)}
                                             </tr>
-                                            
-                                            <tr className="bg-[#002B5C] text-white font-black border-t-4 border-[#FFD700] text-sm">
-                                                <td className="p-5 uppercase font-extrabold tracking-tight">EBITDA (רווח תפעולי)</td>
-                                                {pnlResults.map(d=><td key={d.year} className="p-5 text-center text-lg">{formatK(d.ebitda)}</td>)}
+
+                                            <tr className="bg-[#002B5C] text-white font-black border-t-2 border-[#FFD700]">
+                                                <td className="p-5 text-sm uppercase tracking-wider">רווח תרומה (Gross Profit)</td>
+                                                {pnlData.map(d=><td key={d.year} className="p-5 text-center text-lg">{formatK(d.ebitda)}</td>)}
                                             </tr>
-                                            <tr className="bg-blue-100 font-bold border-b border-blue-200 text-[10px]">
-                                                <td className="p-3 pr-8 italic underline">EBITDA Margin (%)</td>
-                                                {pnlResults.map(d=><td key={d.year} className="p-3 text-center">{d.margin.toFixed(1)}%</td>)}
-                                            </tr>
+                                            <TableRow label="Gross Margin %" data={pnlData.map(d=>d.margin.toFixed(1) + "%")} italic bg="bg-blue-100/30 text-blue-900 font-bold" />
                                         </tbody>
                                     </table>
+                                </div>
+                            </div>
+
+                            {/* Financial Summary Chart (New Stacked Bar Chart) */}
+                            <div className="bg-white rounded-2xl shadow-premium border border-slate-100 p-6">
+                                <div className="flex items-center justify-between mb-8">
+                                    <h3 className="font-bold text-slate-800 flex items-center gap-2">
+                                        <i data-lucide="bar-chart-2" className="text-blue-600"></i> ניתוח הכנסות מול הוצאות (אלפי ש"ח)
+                                    </h3>
+                                    <div className="flex items-center gap-4 text-[10px] font-bold">
+                                        <div className="flex items-center gap-1.5"><div className="w-3 h-3 bg-blue-600 rounded-sm"></div><span>הכנסות</span></div>
+                                        <div className="flex items-center gap-1.5"><div className="w-3 h-3 bg-red-500 rounded-sm"></div><span>הוצאות</span></div>
+                                    </div>
+                                </div>
+                                <div className="h-[350px] w-full flex items-end justify-between px-4 gap-4">
+                                    {pnlResults.map((yearData, idx) => {
+                                        const maxVal = Math.max(...pnlResults.map(d => Math.max(d.totalRev, d.costHw + d.costOp + d.hrCost)));
+                                        const heightScale = 280 / maxVal;
+                                        
+                                        // Income stacks
+                                        const hRecur = (yearData.revRecur / 1000) * heightScale;
+                                        const hHw = (yearData.revHw / 1000) * heightScale;
+                                        
+                                        // Expense stacks
+                                        const hHr = (yearData.hrCost / 1000) * heightScale;
+                                        const hOp = (yearData.costOp / 1000) * heightScale;
+                                        const hExpHw = (yearData.costHw / 1000) * heightScale;
+
+                                        return (
+                                            <div key={idx} className="flex-1 flex flex-col items-center group">
+                                                <div className="flex items-end gap-2 h-[280px]">
+                                                    {/* Revenue Bar */}
+                                                    <div className="w-8 flex flex-col-reverse group-hover:scale-110 transition-transform duration-300">
+                                                        <div className="bg-blue-600 w-full rounded-t-sm" style={{ height: `${hRecur}px` }} title={`SaaS+Slik: ${formatK(yearData.revRecur)}K`}></div>
+                                                        <div className="bg-blue-300 w-full" style={{ height: `${hHw}px` }} title={`Hardware: ${formatK(yearData.revHw)}K`}></div>
+                                                    </div>
+                                                    {/* Expense Bar */}
+                                                    <div className="w-8 flex flex-col-reverse group-hover:scale-110 transition-transform duration-300">
+                                                        <div className="bg-red-500 w-full rounded-t-sm" style={{ height: `${hHr}px` }} title={`Payroll: ${formatK(yearData.hrCost)}K`}></div>
+                                                        <div className="bg-orange-400 w-full" style={{ height: `${hOp}px` }} title={`Ops: ${formatK(yearData.costOp)}K`}></div>
+                                                        <div className="bg-amber-200 w-full" style={{ height: `${hExpHw}px` }} title={`COGS HW: ${formatK(yearData.costHw)}K`}></div>
+                                                    </div>
+                                                </div>
+                                                <div className="mt-4 text-[11px] font-black text-slate-500 uppercase">שנה {yearData.year}</div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                                <div className="mt-8 pt-6 border-t border-slate-50 grid grid-cols-2 gap-8 text-[10px] text-slate-400">
+                                    <div className="flex flex-wrap gap-4">
+                                        <span className="font-bold text-slate-700">מקרא הכנסות:</span>
+                                        <div className="flex items-center gap-1"><div className="w-2 h-2 bg-blue-300 rounded-full"></div> חומרה</div>
+                                        <div className="flex items-center gap-1"><div className="w-2 h-2 bg-blue-600 rounded-full"></div> SaaS וסליקה</div>
+                                    </div>
+                                    <div className="flex flex-wrap gap-4">
+                                        <span className="font-bold text-slate-700">מקרא הוצאות:</span>
+                                        <div className="flex items-center gap-1"><div className="w-2 h-2 bg-amber-200 rounded-full"></div> רכש חומרה</div>
+                                        <div className="flex items-center gap-1"><div className="w-2 h-2 bg-orange-400 rounded-full"></div> תפעול</div>
+                                        <div className="flex items-center gap-1"><div className="w-2 h-2 bg-red-500 rounded-full"></div> שכר</div>
+                                    </div>
                                 </div>
                             </div>
 
@@ -434,6 +484,15 @@
                 </div>
             );
         };
+
+        const TableRow = ({ label, data, bold, bg = "", italic }) => (
+            <tr className={`border-b border-slate-100 hover:bg-slate-50 transition-fast ${bg}`}>
+                <td className={`p-4 pr-6 ${bold ? 'font-black text-slate-900' : 'text-slate-600'} ${italic ? 'italic' : ''}`}>{label}</td>
+                {data.map((v, i) => (
+                    <td key={i} className={`p-4 text-center border-l border-slate-50 ${bold ? 'font-black' : ''}`}>{v}</td>
+                ))}
+            </tr>
+        );
 
         const root = ReactDOM.createRoot(document.getElementById('root'));
         root.render(<App />);
