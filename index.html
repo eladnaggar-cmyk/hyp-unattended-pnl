@@ -23,6 +23,8 @@
         input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
         .shadow-premium { box-shadow: 0 10px 25px -5px rgba(0, 43, 92, 0.1), 0 8px 10px -6px rgba(0, 43, 92, 0.1); }
         .transition-fast { transition: all 0.2s ease-in-out; }
+        .bg-hyp-blue { background-color: #002B5C; }
+        .text-hyp-yellow { color: #FFD700; }
     </style>
 </head>
 <body>
@@ -31,13 +33,12 @@
     <script type="text/babel">
         const { useState, useMemo, useEffect } = React;
 
-        // --- Firebase Configuration Handling ---
         const getFirebaseConfig = () => {
             try {
                 if (typeof __firebase_config !== 'undefined' && __firebase_config) {
                     return JSON.parse(__firebase_config);
                 }
-            } catch (e) { console.error("Firebase config missing or invalid"); }
+            } catch (e) { console.error("Firebase config missing"); }
             return { apiKey: "" }; 
         };
 
@@ -55,25 +56,25 @@
             const [isLoading, setIsLoading] = useState(true);
             const [selectedYear, setSelectedYear] = useState(5);
 
-            // --- 1. מודל עלויות מאוחד (COGS) ---
+            // --- State: Costs ---
             const [unitCosts, setUnitCosts] = useState({
                 hwCost: 1100,
                 saasOperationCost: 25
             });
 
-            // --- 2. תמחור והכנסות לפי סגמנט ---
+            // --- State: Pricing ---
             const [pricing, setPricing] = useState({
-                direct: { label: 'לקוחות SMB ישיר', hwPrice: 1850, saasPrice: 55, takeRate: 0.75, monthlyGmv: 4500 },
-                distributor: { label: 'מפיצים (Bulk)', hwPrice: 1450, saasPrice: 40, takeRate: 0.35, monthlyGmv: 4000 }
+                direct: { label: 'SMB ישיר', hwPrice: 1850, saasPrice: 55, takeRate: 0.75, monthlyGmv: 4500 },
+                distributor: { label: 'מפיצים', hwPrice: 1450, saasPrice: 40, takeRate: 0.35, monthlyGmv: 4000 }
             });
 
-            // --- 3. יעדי מכירות (מכשירים חדשים לחודש) ---
+            // --- State: Sales ---
             const [salesForecast, setSalesForecast] = useState({
                 direct: [20, 35, 50, 75, 100],
                 distributor: [80, 150, 250, 400, 550]
             });
 
-            // --- 4. הוצאות שכר (OPEX) ---
+            // --- State: HR ---
             const [hrAssumptions, setHrAssumptions] = useState({
                 iotEngineer: { label: 'מהנדס IoT/MDB', count: [1, 1, 2, 2, 2], salary: 35000 },
                 opsLogistics: { label: 'תפעול ולוגיסטיקה', count: [1, 2, 2, 3, 3], salary: 20000 },
@@ -81,7 +82,6 @@
                 salesSMB: { label: 'מנהלי מכירות SMB', count: [1, 2, 3, 3, 4], salary: 25000 }
             });
 
-            // --- Firebase Sync ---
             useEffect(() => {
                 if (!firebaseConfig.apiKey) { setIsLoading(false); return; }
                 const auth = firebase.auth();
@@ -90,7 +90,7 @@
                         const token = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
                         if (token) await auth.signInWithCustomToken(token);
                         else await auth.signInAnonymously();
-                    } catch (e) { console.warn("Local mode"); }
+                    } catch (e) { console.warn("Local mode active"); }
                     finally { setIsLoading(false); }
                 };
                 initAuth();
@@ -115,19 +115,19 @@
             }, [user]);
 
             const saveToCloud = async () => {
-                if (!firebaseConfig.apiKey) { alert("שמירה בענן דורשת חיבור למערכת."); return; }
+                if (!user) return;
                 setIsSaving(true);
                 try {
                     await firebase.firestore().doc(`artifacts/${appId}/public/data/pnl_configs/pnl_state_v3_5`).set({
                         unitCosts, pricing, salesForecast, hrAssumptions,
                         timestamp: firebase.firestore.FieldValue.serverTimestamp(),
-                        updatedBy: user?.uid || 'guest'
+                        updatedBy: user.uid
                     });
                 } catch (e) { alert("שגיאה בסנכרון"); }
                 finally { setIsSaving(false); }
             };
 
-            // --- מנוע חישוב ---
+            // --- Calculation Engine ---
             const pnlResults = useMemo(() => {
                 let prevBaseD = 0, prevBaseM = 0;
                 return [0, 1, 2, 3, 4].map(idx => {
@@ -138,22 +138,52 @@
                     const avgD = (prevBaseD + endD) / 2, avgM = (prevBaseM + endM) / 2;
 
                     const revHw = (nD * pricing.direct.hwPrice) + (nM * pricing.distributor.hwPrice);
-                    const revRecur = (avgD * pricing.direct.saasPrice * 12) + (avgM * pricing.distributor.saasPrice * 12) +
-                                     (avgD * pricing.direct.monthlyGmv * (pricing.direct.takeRate/100) * 12) +
-                                     (avgM * pricing.distributor.monthlyGmv * (pricing.distributor.takeRate/100) * 12);
                     
-                    const totalRev = revHw + revRecur;
+                    const recurMarginDirect = (pricing.direct.saasPrice + (pricing.direct.monthlyGmv * pricing.direct.takeRate / 100) - unitCosts.saasOperationCost);
+                    const recurMarginDist = (pricing.distributor.saasPrice + (pricing.distributor.monthlyGmv * pricing.distributor.takeRate / 100) - unitCosts.saasOperationCost);
+                    
+                    const revRecurGross = (avgD * (pricing.direct.saasPrice + pricing.direct.monthlyGmv * pricing.direct.takeRate / 100) * 12) +
+                                         (avgM * (pricing.distributor.saasPrice + pricing.distributor.monthlyGmv * pricing.distributor.takeRate / 100) * 12);
+
                     const costHw = (nD + nM) * unitCosts.hwCost;
                     const costOp = (avgD + avgM) * unitCosts.saasOperationCost * 12;
+                    const totalRev = revHw + revRecurGross;
                     const gp = totalRev - (costHw + costOp);
 
                     const hrCost = Object.values(hrAssumptions).reduce((acc, role) => acc + (role.count[idx] * role.salary * 12 * 1.3), 0);
                     const ebitda = gp - hrCost;
 
+                    // Recurring Profit Margin per Unit (Weighted)
+                    const totalBase = (avgD + avgM) || 1;
+                    const weightedRecurMargin = ((avgD * recurMarginDirect) + (avgM * recurMarginDist)) / totalBase;
+
                     prevBaseD = endD; prevBaseM = endM;
-                    return { year, base: endD + endM, totalRev, gp, revHw, revRecur, costHw, costOp, hrCost, ebitda, margin: totalRev > 0 ? (ebitda/totalRev)*100 : 0 };
+                    return { 
+                        year, base: endD + endM, avgBase: totalBase, totalRev, gp, revHw, revRecur: revRecurGross, 
+                        costHw, costOp, hrCost, ebitda, weightedRecurMargin,
+                        margin: totalRev > 0 ? (ebitda/totalRev)*100 : 0 
+                    };
                 });
             }, [unitCosts, pricing, salesForecast, hrAssumptions]);
+
+            // --- Year 3 Break-even Deep Dive ---
+            const breakEvenY3 = useMemo(() => {
+                const y3 = pnlResults[2]; // Index 2 = Year 3
+                const monthlyHR = y3.hrCost / 12;
+                const unitsNeededAtCurrentPrice = monthlyHR / (y3.weightedRecurMargin || 1);
+                
+                // If units are fixed at current forecast, what price increase is needed?
+                const currentMonthlyRecurNet = y3.avgBase * y3.weightedRecurMargin;
+                const monthlyGap = monthlyHR - currentMonthlyRecurNet;
+                const priceIncreaseNeeded = monthlyGap / (y3.avgBase || 1);
+
+                return {
+                    unitsNeeded: Math.round(unitsNeededAtCurrentPrice),
+                    priceIncreaseNeeded: priceIncreaseNeeded,
+                    currentSaaSAvg: (pricing.direct.saasPrice + pricing.distributor.saasPrice) / 2, // simplified avg
+                    isProfitable: y3.ebitda > 0
+                };
+            }, [pnlResults, pricing]);
 
             const currentResult = pnlResults[selectedYear - 1];
             const formatILS = v => new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS', maximumFractionDigits: 0 }).format(v);
@@ -161,17 +191,17 @@
 
             useEffect(() => { if (window.lucide) lucide.createIcons(); }, [pnlResults, isLoading, selectedYear]);
 
-            if (isLoading) return <div className="h-screen flex items-center justify-center font-bold text-slate-400">טוען סימולטור hyp...</div>;
+            if (isLoading) return <div className="h-screen flex items-center justify-center font-bold text-slate-400">מעבד נתונים...</div>;
 
             return (
                 <div className="flex flex-col min-h-screen bg-slate-50 text-right font-sans" dir="rtl">
-                    <header className="bg-[#002B5C] text-white p-5 border-b-4 border-[#FFD700] sticky top-0 z-50 shadow-md">
+                    <header className="bg-hyp-blue text-white p-5 border-b-4 border-[#FFD700] sticky top-0 z-50 shadow-md">
                         <div className="container mx-auto flex flex-col lg:flex-row justify-between items-center gap-4">
                             <div className="flex items-center gap-4">
-                                <div className="bg-white/10 p-2 rounded-lg"><i data-lucide="trending-up" className="text-[#FFD700]"></i></div>
+                                <div className="bg-white/10 p-2 rounded-lg"><i data-lucide="trending-up" className="text-hyp-yellow"></i></div>
                                 <div>
-                                    <h1 className="text-xl font-black uppercase italic tracking-tight">hyp | Strategic Hub</h1>
-                                    <p className="text-blue-200 text-[10px] font-bold uppercase tracking-widest">Decision Support Simulator v3.5</p>
+                                    <h1 className="text-xl font-black uppercase italic tracking-tight text-white">hyp | Strategic Hub</h1>
+                                    <p className="text-blue-200 text-[10px] font-bold uppercase tracking-widest">Efficiency & Profitability Simulator v4.5</p>
                                 </div>
                             </div>
                             <div className="flex items-center gap-4">
@@ -190,17 +220,19 @@
                         </div>
                     </header>
 
-                    <main className="container mx-auto p-4 lg:p-8 grid grid-cols-1 xl:grid-cols-12 gap-8">
+                    <main className="container mx-auto p-4 lg:p-8 grid grid-cols-1 xl:grid-cols-12 gap-8 text-right">
+                        {/* Right Sidebar */}
                         <div className="xl:col-span-4 space-y-6">
+                            
                             <section className="bg-white rounded-2xl shadow-sm border border-slate-100 p-6">
-                                <h3 className="font-bold text-slate-800 text-sm mb-4 border-b pb-2 flex items-center gap-2"><i data-lucide="calculator" className="w-4 h-4"></i> מודל כלכלי מאוחד (COGS)</h3>
+                                <h3 className="font-bold text-slate-800 text-sm mb-4 border-b pb-2 flex items-center gap-2"><i data-lucide="calculator" className="w-4 h-4 text-slate-500"></i> עלות למכשיר</h3>
                                 <div className="grid grid-cols-2 gap-4">
                                     <div className="space-y-1">
-                                        <label className="text-[10px] font-bold text-slate-400 uppercase tracking-tighter block text-center">עלות רכש חומרה</label>
+                                        <label className="text-[10px] font-bold text-slate-400 uppercase block text-center">עלות רכש (Landed)</label>
                                         <input type="number" value={unitCosts.hwCost} onChange={e => setUnitCosts({...unitCosts, hwCost: parseFloat(e.target.value)})} className="w-full p-2 border rounded-lg text-xs bg-red-50/20 font-black text-center" />
                                     </div>
                                     <div className="space-y-1">
-                                        <label className="text-[10px] font-bold text-slate-400 uppercase tracking-tighter block text-center">עלות SaaS+SIM</label>
+                                        <label className="text-[10px] font-bold text-slate-400 uppercase block text-center">עלות SaaS+SIM</label>
                                         <input type="number" value={unitCosts.saasOperationCost} onChange={e => setUnitCosts({...unitCosts, saasOperationCost: parseFloat(e.target.value)})} className="w-full p-2 border rounded-lg text-xs bg-red-50/20 font-black text-center" />
                                     </div>
                                 </div>
@@ -210,16 +242,12 @@
                                 <h3 className="font-bold text-slate-800 text-sm mb-4 border-b pb-2 flex items-center gap-2"><i data-lucide="percent" className="w-4 h-4 text-blue-600"></i> תמחור ופוטנציאל הכנסה</h3>
                                 {Object.keys(pricing).map(seg => (
                                     <div key={seg} className={`p-4 rounded-xl border mb-4 ${seg === 'direct' ? 'bg-blue-50/50 border-blue-100' : 'bg-slate-50 border-slate-100'}`}>
-                                        <p className="text-[10px] font-black text-slate-500 uppercase mb-3 tracking-widest">{pricing[seg].label}</p>
-                                        <div className="grid grid-cols-2 gap-3 mb-3 text-center">
-                                            <div className="space-y-1"><label className="text-[9px] text-slate-400 block">מחיר מכירה</label><input type="number" value={pricing[seg].hwPrice} onChange={e => setPricing({...pricing, [seg]: {...pricing[seg], hwPrice: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-xs font-black text-center" /></div>
-                                            <div className="space-y-1"><label className="text-[9px] text-slate-400 block">דמי מנוי SaaS</label><input type="number" value={pricing[seg].saasPrice} onChange={e => setPricing({...pricing, [seg]: {...pricing[seg], saasPrice: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-xs font-black text-center" /></div>
-                                            <div className="space-y-1"><label className="text-[9px] text-slate-400 block italic">מחזור GMV חודשי</label><input type="number" value={pricing[seg].monthlyGmv} onChange={e => setPricing({...pricing, [seg]: {...pricing[seg], monthlyGmv: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-xs text-center" /></div>
-                                            <div className="space-y-1"><label className="text-[9px] font-bold text-blue-700 block italic">סליקה %</label><input type="number" step="0.01" value={pricing[seg].takeRate} onChange={e => setPricing({...pricing, [seg]: {...pricing[seg], takeRate: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-xs text-blue-700 font-black text-center" /></div>
-                                        </div>
-                                        <div className="pt-2 border-t border-white/40 flex justify-between items-center text-blue-900 font-bold bg-white/40 p-2 rounded-lg">
-                                            <span className="text-[10px]">הכנסה חודשית מסליקה:</span>
-                                            <span className="text-xs">{formatILS(pricing[seg].monthlyGmv * (pricing[seg].takeRate / 100))}</span>
+                                        <p className="text-[10px] font-black text-slate-500 mb-3 tracking-widest">{pricing[seg].label}</p>
+                                        <div className="grid grid-cols-2 gap-3 mb-3 text-center text-xs">
+                                            <div className="space-y-1"><label className="text-[9px] text-slate-400 block">מחיר מכירה</label><input type="number" value={pricing[seg].hwPrice} onChange={e => setPricing({...pricing, [seg]: {...pricing[seg], hwPrice: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-center font-bold" /></div>
+                                            <div className="space-y-1"><label className="text-[9px] text-slate-400 block">דמי מנוי SaaS</label><input type="number" value={pricing[seg].saasPrice} onChange={e => setPricing({...pricing, [seg]: {...pricing[seg], saasPrice: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-center font-bold" /></div>
+                                            <div className="space-y-1"><label className="text-[9px] text-slate-400 block italic">GMV חודשי</label><input type="number" value={pricing[seg].monthlyGmv} onChange={e => setPricing({...pricing, [seg]: {...pricing[seg], monthlyGmv: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-center" /></div>
+                                            <div className="space-y-1"><label className="text-[9px] font-bold text-blue-700 italic">סליקה %</label><input type="number" step="0.01" value={pricing[seg].takeRate} onChange={e => setPricing({...pricing, [seg]: {...pricing[seg], takeRate: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-blue-700 font-bold text-center" /></div>
                                         </div>
                                     </div>
                                 ))}
@@ -229,7 +257,7 @@
                                 <h3 className="font-bold text-slate-800 text-sm mb-4 border-b pb-2 flex items-center gap-2"><i data-lucide="database" className="w-4 h-4 text-slate-400"></i> יעדי התקנות (חדשים / חודש)</h3>
                                 {['direct', 'distributor'].map(seg => (
                                     <div key={seg} className="mb-4 last:mb-0">
-                                        <p className="text-[10px] font-black text-slate-400 uppercase mb-2">{pricing[seg].label}</p>
+                                        <p className="text-[10px] font-black text-slate-400 mb-2 uppercase">{pricing[seg].label}</p>
                                         <div className="grid grid-cols-5 gap-2">
                                             {salesForecast[seg].map((v, i) => (
                                                 <div key={i} className="space-y-1 text-center"><span className="text-[8px] font-bold text-slate-300">ש' {i+1}</span><input type="number" value={v} onChange={e => { const n = [...salesForecast[seg]]; n[i] = parseInt(e.target.value) || 0; setSalesForecast({...salesForecast, [seg]: n}); }} className="w-full p-1 border rounded text-center text-xs font-bold focus:ring-1 focus:ring-blue-500" /></div>
@@ -240,128 +268,123 @@
                             </section>
                         </div>
 
+                        {/* Main Results Area */}
                         <div className="xl:col-span-8 space-y-6">
+                            
+                            {/* Summary Cards */}
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                                 <SummaryCard label="מצבת מכשירים" value={(currentResult?.base || 0).toLocaleString()} sub={`סוף שנה ${selectedYear}`} color="blue" icon="activity" />
-                                <SummaryCard label="EBITDA שנתי" value={formatILS(currentResult?.ebitda || 0)} sub={`ביצועי שנה ${selectedYear}`} color="green" icon="dollar-sign" />
-                                <SummaryCard label="Margin ממוצע" value={(pnlResults.reduce((a,b)=>a+b.margin, 0)/5).toFixed(1) + "%"} sub="ממוצע 5 שנים" color="amber" icon="pie-chart" />
+                                <SummaryCard label="EBITDA שנתי" value={formatILS(currentResult?.ebitda || 0)} sub={currentResult?.ebitda > 0 ? "רווחיות תפעולית" : "הפסד תפעולי"} color={currentResult?.ebitda > 0 ? "green" : "red"} icon="dollar-sign" />
+                                <SummaryCard label="רווח גולמי מצטבר" value={formatILS(pnlResults.slice(0, selectedYear).reduce((a,b)=>a+b.gp, 0))} sub={`Y1 עד Y${selectedYear}`} color="amber" icon="pie-chart" />
                             </div>
 
+                            {/* --- NEW: Break-even Deep Dive Section --- */}
+                            <div className="bg-hyp-blue rounded-2xl shadow-premium border-b-8 border-hyp-yellow overflow-hidden text-white p-6">
+                                <div className="flex items-center gap-3 mb-6 border-b border-white/20 pb-4">
+                                    <div className="p-2 bg-hyp-yellow rounded-lg text-hyp-blue"><i data-lucide="target" className="w-6 h-6"></i></div>
+                                    <div>
+                                        <h3 className="text-lg font-black text-white italic">מפת הדרכים לנקודת האיזון (שנה 3)</h3>
+                                        <p className="text-xs text-blue-200 uppercase font-bold">Break-even Analysis: Growth vs. Pricing</p>
+                                    </div>
+                                </div>
+                                
+                                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                                    {/* Scenario A: Volume Focus */}
+                                    <div className="bg-white/5 p-5 rounded-xl border border-white/10 hover:bg-white/10 transition-all">
+                                        <h4 className="text-hyp-yellow font-black text-sm mb-4 flex items-center gap-2">
+                                            <i data-lucide="layout-grid" className="w-4 h-4"></i> תרחיש א': יעד כמותי (מאסה)
+                                        </h4>
+                                        <p className="text-xs text-slate-300 leading-relaxed mb-4">בתמחור הנוכחי שלכם, כדי לכסות את הוצאות השכר של שנה 3, אתם נדרשים להחזיק ב:</p>
+                                        <div className="flex items-baseline gap-2">
+                                            <span className="text-4xl font-black text-white tracking-tighter">{breakEvenY3.unitsNeeded.toLocaleString()}</span>
+                                            <span className="text-sm font-bold text-hyp-yellow italic">מכשירים פעילים</span>
+                                        </div>
+                                        <div className="mt-4 p-2 bg-blue-900/50 rounded text-[10px] font-bold border-r-4 border-blue-400 pr-3">
+                                            {breakEvenY3.isProfitable 
+                                                ? "הגעתם ליעד! אתם עוקפים את נקודת האיזון." 
+                                                : `חסרים לכם עוד ${(breakEvenY3.unitsNeeded - Math.round(pnlResults[2].base)).toLocaleString()} מכשירים ליעד.`}
+                                        </div>
+                                    </div>
+
+                                    {/* Scenario B: Pricing Focus */}
+                                    <div className="bg-white/5 p-5 rounded-xl border border-white/10 hover:bg-white/10 transition-all">
+                                        <h4 className="text-hyp-yellow font-black text-sm mb-4 flex items-center gap-2">
+                                            <i data-lucide="tag" className="w-4 h-4"></i> תרחיש ב': יעד תמחורי (Margin)
+                                        </h4>
+                                        <p className="text-xs text-slate-300 leading-relaxed mb-4">אם כמות המכשירים בשנה 3 תישאר כפי שחזיתם, עליכם להעלות את ה-SaaS הממוצע ב:</p>
+                                        <div className="flex items-baseline gap-2">
+                                            <span className="text-4xl font-black text-white tracking-tighter">{Math.max(0, breakEvenY3.priceIncreaseNeeded).toFixed(1)} ₪</span>
+                                            <span className="text-sm font-bold text-hyp-yellow italic">תוספת למכשיר / חודש</span>
+                                        </div>
+                                        <div className="mt-4 p-2 bg-blue-900/50 rounded text-[10px] font-bold border-r-4 border-blue-400 pr-3">
+                                            {breakEvenY3.priceIncreaseNeeded <= 0 
+                                                ? "התמחור הנוכחי מספק לכיסוי ההוצאות." 
+                                                : `נדרשת תוספת של ${((breakEvenY3.priceIncreaseNeeded / (breakEvenY3.currentSaaSAvg || 1)) * 100).toFixed(0)}% למחיר ה-SaaS.`}
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Consolidated P&L Table */}
                             <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
-                                <div className="p-5 bg-slate-50 border-b flex items-center justify-between"><h3 className="font-bold text-slate-700 flex items-center gap-2"><i data-lucide="layout-list" className="w-5 h-5 text-[#002B5C]"></i> דוח רווח והפסד רב-שנתי (אלפי ש"ח)</h3></div>
+                                <div className="p-5 bg-slate-50 border-b flex items-center justify-between"><h3 className="font-bold text-slate-700 flex items-center gap-2"><i data-lucide="layout-list" className="w-5 h-5 text-hyp-blue"></i> דוח רווח והפסד רב-שנתי (אלפי ש"ח)</h3></div>
                                 <div className="overflow-x-auto">
-                                    <table className="w-full text-sm text-right border-collapse">
+                                    <table className="w-full text-sm text-right border-collapse text-xs">
                                         <thead><tr className="bg-slate-100 text-slate-500 text-[10px] font-black uppercase tracking-widest"><th className="p-4 border-l text-right">סעיף תקציבי</th>{[1,2,3,4,5].map(y => <th key={y} className={`p-4 text-center border-l ${selectedYear === y ? 'bg-blue-50 text-blue-900 border-x-2 border-blue-200' : ''}`}>שנה {y}</th>)}</tr></thead>
                                         <tbody>
-                                            <tr className="bg-blue-50/40 font-bold text-blue-900 border-b text-xs"><td className="p-4 pr-6 italic">מצבת מכשירים (Base)</td>{pnlResults.map(d=><td key={d.year} className={`p-4 text-center font-black ${selectedYear === d.year ? 'bg-blue-50/80' : ''}`}>{d.base.toLocaleString()}</td>)}</tr>
+                                            <tr className="bg-blue-50/40 font-bold text-blue-900 border-b"><td className="p-4 pr-6 italic">מצבת מכשירים (Base)</td>{pnlResults.map(d=><td key={d.year} className={`p-4 text-center font-black ${selectedYear === d.year ? 'bg-blue-50/80' : ''}`}>{d.base.toLocaleString()}</td>)}</tr>
                                             <tr className="border-b bg-slate-50/30 text-[10px] font-bold text-slate-400 uppercase tracking-widest"><td className="p-2 pr-4" colSpan="6">הכנסות (Revenue)</td></tr>
-                                            <tr className="border-b hover:bg-slate-50 transition-all text-xs text-slate-600"><td className="p-3 pr-8">הכנסות חומרה</td>{pnlResults.map(d=><td key={d.year} className="p-3 text-center">{formatK(d.revHw)}</td>)}</tr>
-                                            <tr className="border-b hover:bg-slate-50 transition-all text-xs text-slate-600"><td className="p-3 pr-8">הכנסות Recurring (SaaS+Slik)</td>{pnlResults.map(d=><td key={d.year} className="p-3 text-center">{formatK(d.revRecur)}</td>)}</tr>
+                                            <tr className="border-b hover:bg-slate-50 transition-all"><td className="p-3 pr-8">הכנסות חומרה</td>{pnlResults.map(d=><td key={d.year} className="p-3 text-center">{formatK(d.revHw)}</td>)}</tr>
+                                            <tr className="border-b hover:bg-slate-50 transition-all font-bold text-blue-700"><td className="p-3 pr-8 italic">הכנסות Recurring (SaaS+Slik)</td>{pnlResults.map(d=><td key={d.year} className="p-3 text-center">{formatK(d.revRecur)}</td>)}</tr>
+                                            
                                             <tr className="border-b bg-slate-50/30 text-[10px] font-bold text-slate-400 uppercase tracking-widest"><td className="p-2 pr-4" colSpan="6">הוצאות תפעול ושכר (OPEX)</td></tr>
-                                            <tr className="border-b text-red-600/80 italic font-bold text-xs"><td className="p-3 pr-8">שכר וכוח אדם (מעמס 30%)</td>{pnlResults.map(d=><td key={d.year} className="p-3 text-center font-bold">{formatK(d.hrCost)}</td>)}</tr>
-                                            <tr className="bg-[#002B5C] text-white font-black border-t-4 border-[#FFD700] text-sm"><td className="p-5 uppercase font-extrabold tracking-tight">EBITDA (רווח תפעולי)</td>{pnlResults.map(d=><td key={d.year} className="p-5 text-center text-lg">{formatK(d.ebitda)}</td>)}</tr>
+                                            <tr className="border-b hover:bg-slate-50"><td className="p-3 pr-8">עלויות תפעול (SaaS Cost)</td>{pnlResults.map(d=><td key={d.year} className="p-3 text-center">{formatK(d.costOp)}</td>)}</tr>
+                                            <tr className="border-b text-red-600 font-bold"><td className="p-3 pr-8">שכר וכוח אדם (מעמס 30%)</td>{pnlResults.map(d=><td key={d.year} className="p-3 text-center font-bold">{formatK(d.hrCost)}</td>)}</tr>
+                                            
+                                            <tr className="bg-hyp-blue text-white font-black border-t-4 border-hyp-yellow text-sm"><td className="p-5 uppercase font-extrabold tracking-tight italic">EBITDA (רווח תפעולי)</td>{pnlResults.map(d=><td key={d.year} className="p-5 text-center text-lg">{formatK(d.ebitda)}</td>)}</tr>
                                         </tbody>
                                     </table>
                                 </div>
                             </div>
 
-                            {/* Financial Summary Graph Section */}
+                            {/* Financial Graph */}
                             <div className="bg-white rounded-2xl shadow-premium border border-slate-100 p-6">
-                                <div className="flex items-center justify-between mb-8">
-                                    <h3 className="font-bold text-slate-800 flex items-center gap-2">
-                                        <i data-lucide="bar-chart-2" className="text-blue-600"></i> ניתוח הכנסות מול הוצאות (אלפי ש"ח)
-                                    </h3>
-                                    <div className="flex items-center gap-4 text-[10px] font-bold">
-                                        <div className="flex items-center gap-1.5"><div className="w-3 h-3 bg-blue-600 rounded-sm"></div><span>הכנסות</span></div>
-                                        <div className="flex items-center gap-1.5"><div className="w-3 h-3 bg-red-500 rounded-sm"></div><span>הוצאות</span></div>
-                                    </div>
-                                </div>
-                                <div className="h-[350px] w-full flex items-end justify-between px-4 gap-4">
+                                <h3 className="font-bold text-slate-800 flex items-center gap-2 mb-8 italic"><i data-lucide="bar-chart-2" className="text-blue-600"></i> השוואת הכנסות מול הוצאות שכר (אלפי ש"ח)</h3>
+                                <div className="h-[300px] w-full flex items-end justify-between px-4 gap-4">
                                     {pnlResults.map((yearData, idx) => {
-                                        const maxVal = Math.max(...pnlResults.map(d => Math.max(d.totalRev, d.costHw + d.costOp + d.hrCost)));
-                                        const heightScale = 280 / maxVal;
-                                        
-                                        // Income stacks
-                                        const hRecur = (yearData.revRecur / 1000) * heightScale;
-                                        const hHw = (yearData.revHw / 1000) * heightScale;
-                                        
-                                        // Expense stacks
-                                        const hHr = (yearData.hrCost / 1000) * heightScale;
-                                        const hOp = (yearData.costOp / 1000) * heightScale;
-                                        const hExpHw = (yearData.costHw / 1000) * heightScale;
-
+                                        const maxVal = Math.max(...pnlResults.map(d => Math.max(d.totalRev, d.hrCost)), 1);
+                                        const chartH = 250;
+                                        const scale = chartH / maxVal;
+                                        const hRev = yearData.totalRev * scale;
+                                        const hRecur = yearData.revRecur * scale;
+                                        const hHr = yearData.hrCost * scale;
                                         return (
                                             <div key={idx} className="flex-1 flex flex-col items-center group">
-                                                <div className="flex items-end gap-2 h-[280px]">
-                                                    {/* Revenue Bar */}
-                                                    <div className="w-8 flex flex-col-reverse group-hover:scale-110 transition-transform duration-300">
-                                                        <div className="bg-blue-600 w-full rounded-t-sm" style={{ height: `${hRecur}px` }} title={`SaaS+Slik: ${formatK(yearData.revRecur)}K`}></div>
-                                                        <div className="bg-blue-300 w-full" style={{ height: `${hHw}px` }} title={`חומרה: ${formatK(yearData.revHw)}K`}></div>
+                                                <div className="flex items-end gap-2 h-[250px] w-full justify-center">
+                                                    <div className="w-10 flex flex-col-reverse group-hover:opacity-80 transition-all duration-300">
+                                                        <div className="bg-blue-600 w-full rounded-t-sm" style={{ height: `${Math.max(hRecur, 2)}px` }}></div>
+                                                        <div className="bg-blue-300 w-full" style={{ height: `${Math.max(hRev - hRecur, 0)}px` }}></div>
                                                     </div>
-                                                    {/* Expense Bar */}
-                                                    <div className="w-8 flex flex-col-reverse group-hover:scale-110 transition-transform duration-300">
-                                                        <div className="bg-red-500 w-full rounded-t-sm" style={{ height: `${hHr}px` }} title={`שכר: ${formatK(yearData.hrCost)}K`}></div>
-                                                        <div className="bg-orange-400 w-full" style={{ height: `${hOp}px` }} title={`תפעול: ${formatK(yearData.costOp)}K`}></div>
-                                                        <div className="bg-amber-200 w-full" style={{ height: `${hExpHw}px` }} title={`רכש חומרה: ${formatK(yearData.costHw)}K`}></div>
-                                                    </div>
+                                                    <div className="w-10 bg-red-500 rounded-t-sm group-hover:opacity-80 transition-all duration-300" style={{ height: `${Math.max(hHr, 2)}px` }}></div>
                                                 </div>
-                                                <div className="mt-4 text-[11px] font-black text-slate-500 uppercase">שנה {yearData.year}</div>
+                                                <div className={`mt-4 text-[11px] font-black uppercase ${selectedYear === yearData.year ? 'text-blue-600 underline' : 'text-slate-400'}`}>שנה {yearData.year}</div>
                                             </div>
                                         );
                                     })}
                                 </div>
-                                <div className="mt-8 pt-6 border-t border-slate-50 grid grid-cols-1 md:grid-cols-2 gap-8 text-[10px] text-slate-400">
-                                    <div className="flex flex-wrap gap-4 items-center">
-                                        <span className="font-bold text-slate-700">מקרא הכנסות:</span>
-                                        <div className="flex items-center gap-1"><div className="w-2 h-2 bg-blue-300 rounded-full"></div> חומרה</div>
-                                        <div className="flex items-center gap-1"><div className="w-2 h-2 bg-blue-600 rounded-full"></div> SaaS וסליקה</div>
-                                    </div>
-                                    <div className="flex flex-wrap gap-4 items-center">
-                                        <span className="font-bold text-slate-700">מקרא הוצאות:</span>
-                                        <div className="flex items-center gap-1"><div className="w-2 h-2 bg-amber-200 rounded-full"></div> רכש חומרה</div>
-                                        <div className="flex items-center gap-1"><div className="w-2 h-2 bg-orange-400 rounded-full"></div> תפעול</div>
-                                        <div className="flex items-center gap-1"><div className="w-2 h-2 bg-red-500 rounded-full"></div> שכר</div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
-                                <div className="p-5 bg-slate-50 border-b flex items-center gap-2 font-bold text-slate-700"><i data-lucide="user-plus" className="w-5 h-5 text-indigo-600"></i> פירוט הוצאות שכר (מצבת עובדים)</div>
-                                <div className="overflow-x-auto">
-                                    <table className="w-full text-[11px] text-right border-collapse">
-                                        <thead><tr className="bg-slate-50 text-slate-400 font-bold uppercase tracking-tight"><th className="p-3 border-b text-right">פונקציה / תפקיד</th><th className="p-3 border-b text-center">שכר ברוטו</th>{[1,2,3,4,5].map(y => <th key={y} className="p-3 border-b text-center font-bold">Y{y} כמות</th>)}<th className="p-3 border-b text-center bg-indigo-50 text-indigo-800">עלות שנתית (Y5)</th></tr></thead>
-                                        <tbody>
-                                            {Object.keys(hrAssumptions).map(roleKey => {
-                                                const role = hrAssumptions[roleKey];
-                                                return (<tr key={roleKey} className="border-b hover:bg-slate-50 transition-all"><td className="p-3 font-bold text-slate-700">{role.label}</td><td className="p-3 text-center text-slate-500">{formatILS(role.salary)}</td>{role.count.map((cnt, i) => (<td key={i} className="p-3 text-center"><input type="number" value={cnt} onChange={e => { const n = {...hrAssumptions}; n[roleKey].count[i] = parseInt(e.target.value) || 0; setHrAssumptions(n); }} className="w-8 p-1 border rounded text-center bg-slate-50/50" /></td>))}<td className="p-3 text-center font-black bg-indigo-50/50 text-indigo-900 tracking-tighter">{formatK(role.count[4] * role.salary * 12 * 1.3)}K</td></tr>)
-                                            })}
-                                            <tr className="bg-indigo-900 text-white font-black border-t-2 border-[#FFD700] text-xs"><td className="p-4 text-right" colSpan="2">סה"כ עלות שכר שנתית (כולל מעמס 30%)</td>{pnlResults.map(d => <td key={d.year} className="p-4 text-center">{formatK(d.hrCost)}K</td>)}<td className="bg-indigo-950"></td></tr>
-                                        </tbody>
-                                    </table>
-                                </div>
-                                <div className="p-3 bg-indigo-50 text-[10px] text-indigo-700 italic text-center font-bold">הערה: כל עלויות השכר כוללות העמסה אוטומטית של 30% עבור תנאים סוציאליים והפרשות.</div>
                             </div>
                         </div>
                     </main>
 
-                    <footer className="mt-auto p-10 bg-slate-900 text-white text-center border-t-8 border-[#002B5C]"><p className="text-[11px] font-black tracking-[0.5em] uppercase opacity-30 mb-2 italic tracking-widest">hyp Strategy Hub | Strategic Planning Division</p><p className="text-[9px] text-slate-500 font-bold uppercase tracking-tight">Confidential Internal Resource • Data based on user assumptions</p></footer>
+                    <footer className="mt-auto p-10 bg-slate-900 text-white text-center border-t-8 border-hyp-blue"><p className="text-[11px] font-black tracking-[0.5em] uppercase opacity-30 mb-2 italic tracking-widest">hyp Strategy Hub | Strategic Decision Support</p></footer>
                 </div>
             );
         };
 
         const SummaryCard = ({ label, value, sub, color, icon }) => {
-            const colors = { blue: "border-blue-800 text-blue-800", green: "border-green-600 text-green-600", amber: "border-amber-500 text-amber-500" };
-            return (<div className={`bg-white p-6 rounded-2xl border-r-8 ${colors[color].split(' ')[0]} shadow-sm transition-all hover:shadow-lg transform hover:-translate-y-1 text-right`}><div className="flex justify-between items-start mb-2"><p className="text-[10px] text-slate-400 font-black uppercase mb-1 tracking-widest">{label}</p><i data-lucide={icon} className="w-5 h-5 text-slate-200"></i></div><h4 className="text-3xl font-black text-slate-800 tracking-tighter">{value}</h4><p className="text-[9px] text-slate-400 font-bold mt-1 uppercase italic tracking-widest">{sub}</p></div>);
+            const colors = { blue: "border-blue-800", green: "border-green-600", amber: "border-amber-500", red: "border-red-600" };
+            return (<div className={`bg-white p-6 rounded-2xl border-r-8 ${colors[color]} shadow-sm transition-all hover:shadow-lg transform hover:-translate-y-1 text-right`}><div className="flex justify-between items-start mb-2"><p className="text-[10px] text-slate-400 font-black uppercase mb-1 tracking-widest">{label}</p><i data-lucide={icon} className="w-5 h-5 text-slate-200"></i></div><h4 className="text-3xl font-black text-slate-800 tracking-tighter">{value}</h4><p className="text-[9px] text-slate-400 font-bold mt-1 uppercase italic tracking-widest">{sub}</p></div>);
         };
-
-        const TableRow = ({ label, data, bold, bg = "", italic }) => (
-            <tr className={`border-b border-slate-100 hover:bg-slate-50 transition-fast ${bg}`}>
-                <td className={`p-4 pr-6 ${bold ? 'font-black text-slate-900' : 'text-slate-600'} ${italic ? 'italic' : ''}`}>{label}</td>
-                {data.map((v, i) => (
-                    <td key={i} className={`p-4 text-center border-l border-slate-50 ${bold ? 'font-black' : ''}`}>{v}</td>
-                ))}
-            </tr>
-        );
 
         const root = ReactDOM.createRoot(document.getElementById('root'));
         root.render(<App />);
