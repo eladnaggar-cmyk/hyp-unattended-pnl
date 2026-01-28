@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>hyp | Strategic Unattended Hub</title>
+    
+    <!-- Dependencies -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- Firebase SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Assistant:wght@200;400;600;700;800&display=swap');
+        body { font-family: 'Assistant', sans-serif; background-color: #f8fafc; }
+        input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+        .shadow-premium { box-shadow: 0 10px 25px -5px rgba(0, 43, 92, 0.1), 0 8px 10px -6px rgba(0, 43, 92, 0.1); }
+        .transition-fast { transition: all 0.2s ease-in-out; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useMemo, useEffect } = React;
+
+        // --- Firebase Handling ---
+        const getFirebaseConfig = () => {
+            try {
+                if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+                    return JSON.parse(__firebase_config);
+                }
+            } catch (e) { console.error("Firebase config error"); }
+            return { apiKey: "" }; 
+        };
+
+        const firebaseConfig = getFirebaseConfig();
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'hyp-unattended-pnl';
+
+        if (firebaseConfig.apiKey && !firebase.apps.length) {
+            firebase.initializeApp(firebaseConfig);
+        }
+
+        const App = () => {
+            const [user, setUser] = useState(null);
+            const [isSaving, setIsSaving] = useState(false);
+            const [lastSaved, setLastSaved] = useState(null);
+            const [isLoading, setIsLoading] = useState(true);
+
+            const [assumptions, setAssumptions] = useState({
+                direct: { hwPrice: 1850, hwCost: 1100, saasPrice: 55, saasCost: 25, takeRate: 0.75, monthlyGmv: 4500 },
+                distributor: { hwPrice: 1450, hwCost: 1100, saasPrice: 40, saasCost: 25, takeRate: 0.35, monthlyGmv: 4000 }
+            });
+
+            const [salesForecast, setSalesForecast] = useState({
+                direct: [20, 35, 50, 75, 100],
+                distributor: [80, 150, 250, 400, 550]
+            });
+
+            useEffect(() => {
+                if (!firebaseConfig.apiKey) { setIsLoading(false); return; }
+                const auth = firebase.auth();
+                const initAuth = async () => {
+                    try {
+                        const token = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+                        if (token) await auth.signInWithCustomToken(token);
+                        else await auth.signInAnonymously();
+                    } catch (e) { console.warn("Local View Only"); }
+                    finally { setIsLoading(false); }
+                };
+                initAuth();
+                return auth.onAuthStateChanged(u => setUser(u));
+            }, []);
+
+            useEffect(() => {
+                if (!user || !firebaseConfig.apiKey) return;
+                const db = firebase.firestore();
+                const docPath = `artifacts/${appId}/public/data/pnl_configs/pnl_state`;
+                const unsubscribe = db.doc(docPath).onSnapshot(doc => {
+                    if (doc.exists) {
+                        const data = doc.data();
+                        if (data.assumptions) setAssumptions(data.assumptions);
+                        if (data.salesForecast) setSalesForecast(data.salesForecast);
+                        if (data.timestamp) setLastSaved(new Date(data.timestamp.seconds * 1000).toLocaleTimeString('he-IL'));
+                    }
+                });
+                return () => unsubscribe();
+            }, [user]);
+
+            const saveToCloud = async () => {
+                if (!firebaseConfig.apiKey) { alert("שמירה בענן דורשת חיבור למערכת hyp."); return; }
+                setIsSaving(true);
+                try {
+                    await firebase.firestore().doc(`artifacts/${appId}/public/data/pnl_configs/pnl_state`).set({
+                        assumptions, salesForecast,
+                        timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                        updatedBy: user?.uid || 'guest'
+                    });
+                } catch (e) { alert("שגיאה בסנכרון"); }
+                finally { setIsSaving(false); }
+            };
+
+            const pnlData = useMemo(() => {
+                let pD = 0, pM = 0;
+                return [0, 1, 2, 3, 4].map(idx => {
+                    const nD = (salesForecast.direct[idx] || 0) * 12;
+                    const nM = (salesForecast.distributor[idx] || 0) * 12;
+                    const eD = pD + nD, eM = pM + nM;
+                    const aD = (pD + eD) / 2, aM = (pM + eM) / 2;
+
+                    const revHw = (nD * assumptions.direct.hwPrice) + (nM * assumptions.distributor.hwPrice);
+                    const revS = (aD * assumptions.direct.saasPrice * 12) + (aM * assumptions.distributor.saasPrice * 12);
+                    const revP = (aD * assumptions.direct.monthlyGmv * (assumptions.direct.takeRate/100) * 12) +
+                                 (aM * assumptions.distributor.monthlyGmv * (assumptions.distributor.takeRate/100) * 12);
+                    
+                    const totalRev = revHw + revS + revP;
+                    const costHw = (nD + nM) * assumptions.direct.hwCost;
+                    const costS = (aD + aM) * assumptions.direct.saasCost * 12;
+                    const gp = totalRev - (costHw + costS);
+
+                    pD = eD; pM = eM;
+                    return { year: idx+1, base: eD+eM, totalRev, gp, margin: totalRev > 0 ? (gp/totalRev)*100 : 0, revHw, revRecur: revS+revP };
+                });
+            }, [assumptions, salesForecast]);
+
+            const formatILS = v => new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS', maximumFractionDigits: 0 }).format(v);
+            const formatK = v => Math.round(v/1000).toLocaleString();
+
+            useEffect(() => { if (window.lucide) lucide.createIcons(); }, [pnlData, isLoading]);
+
+            if (isLoading) return <div className="h-screen flex items-center justify-center text-slate-400 font-bold">מכין דאשבורד אסטרטגי...</div>;
+
+            return (
+                <div className="min-h-screen flex flex-col">
+                    <header className="bg-[#002B5C] text-white p-5 border-b-4 border-[#FFD700] sticky top-0 z-50 shadow-md">
+                        <div className="container mx-auto flex justify-between items-center">
+                            <div className="flex items-center gap-3">
+                                <i data-lucide="trending-up" className="text-[#FFD700] w-8 h-8"></i>
+                                <div>
+                                    <h1 className="text-xl font-black uppercase tracking-tight italic">hyp | Strategic Hub</h1>
+                                    <p className="text-[10px] text-blue-200 font-bold uppercase tracking-widest">Unattended P&L Simulator</p>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-4">
+                                {lastSaved && <span className="text-[10px] text-yellow-100 font-bold bg-white/10 px-3 py-1 rounded-full">סונכרן: {lastSaved}</span>}
+                                <button onClick={saveToCloud} disabled={isSaving} className="bg-[#FFD700] text-[#002B5C] px-6 py-2.5 rounded-full font-bold text-sm hover:scale-105 active:scale-95 transition-fast shadow-lg flex items-center gap-2">
+                                    {isSaving ? "מעבד..." : "שמור לענן"}
+                                    {!isSaving && <i data-lucide="save" className="w-4 h-4"></i>}
+                                </button>
+                            </div>
+                        </div>
+                    </header>
+
+                    <main className="container mx-auto p-4 lg:p-8 grid grid-cols-1 xl:grid-cols-12 gap-8">
+                        {/* Sidebar */}
+                        <aside className="xl:col-span-4 space-y-6">
+                            <section className="bg-white rounded-2xl p-6 shadow-premium border border-slate-100">
+                                <h3 className="font-bold text-slate-800 text-sm mb-4 border-b pb-2 flex items-center gap-2 underline decoration-[#FFD700] decoration-4">
+                                    <i data-lucide="users" className="w-4 h-4 text-blue-600"></i> קצב התקנות (חדשים לחודש)
+                                </h3>
+                                <div className="grid grid-cols-6 gap-2 mb-2 text-[9px] font-bold text-slate-400 text-center uppercase">
+                                    <div className="col-span-1"></div>{[1,2,3,4,5].map(y => <div key={y}>ש' {y}</div>)}
+                                </div>
+                                {['direct', 'distributor'].map(seg => (
+                                    <div key={seg} className="grid grid-cols-6 gap-2 items-center mb-4 text-center">
+                                        <div className={`text-[9px] font-black p-1 rounded uppercase ${seg === 'direct' ? 'bg-blue-50 text-blue-800' : 'bg-indigo-50 text-indigo-800'}`}>{seg === 'direct' ? 'Direct' : 'Bulk'}</div>
+                                        {salesForecast[seg].map((v, i) => (
+                                            <input key={i} type="number" value={v} onChange={e => {
+                                                const n = [...salesForecast[seg]]; n[i] = parseInt(e.target.value) || 0;
+                                                setSalesForecast({...salesForecast, [seg]: n});
+                                            }} className="w-full p-2 border rounded-lg text-center text-xs font-bold focus:ring-2 focus:ring-blue-500 outline-none" />
+                                        ))}
+                                    </div>
+                                ))}
+                            </section>
+
+                            <section className="bg-white rounded-2xl p-6 shadow-premium border border-slate-100">
+                                <h3 className="font-bold text-slate-800 text-sm mb-4 border-b pb-2 flex items-center gap-2">
+                                    <i data-lucide="calculator" className="w-4 h-4 text-slate-500"></i> מודל כלכלי ליחידה (Unit Economics)
+                                </h3>
+                                <div className="grid grid-cols-2 gap-4 mb-4">
+                                    <div className="space-y-1">
+                                        <label className="text-[10px] font-bold text-slate-400 uppercase">עלות רכש (Landed)</label>
+                                        <input type="number" value={assumptions.direct.hwCost} onChange={e => setAssumptions({...assumptions, direct: {...assumptions.direct, hwCost: parseFloat(e.target.value)}})} className="w-full p-2 border rounded-lg text-xs bg-red-50/20 font-black text-center" />
+                                    </div>
+                                    <div className="space-y-1">
+                                        <label className="text-[10px] font-bold text-slate-400 uppercase">SaaS+SIM עלות</label>
+                                        <input type="number" value={assumptions.direct.saasCost} onChange={e => setAssumptions({...assumptions, direct: {...assumptions.direct, saasCost: parseFloat(e.target.value)}})} className="w-full p-2 border rounded-lg text-xs bg-red-50/20 font-black text-center" />
+                                    </div>
+                                </div>
+                                {['direct', 'distributor'].map(type => (
+                                    <div key={type} className={`p-4 rounded-xl border mb-3 ${type === 'direct' ? 'bg-blue-50/50 border-blue-100' : 'bg-slate-50 border-slate-100'}`}>
+                                        <p className="text-[10px] font-black text-slate-500 uppercase mb-3 tracking-widest">{type === 'direct' ? 'תמחור ערוץ ישיר' : 'תמחור ערוץ מפיצים'}</p>
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <div className="space-y-1">
+                                                <label className="text-[9px] font-bold text-slate-400">מחיר חומרה</label>
+                                                <input type="number" value={assumptions[type].hwPrice} onChange={e => setAssumptions({...assumptions, [type]: {...assumptions[type], hwPrice: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-xs font-bold text-center" />
+                                            </div>
+                                            <div className="space-y-1">
+                                                <label className="text-[9px] font-bold text-slate-400">SaaS חודשי</label>
+                                                <input type="number" value={assumptions[type].saasPrice} onChange={e => setAssumptions({...assumptions, [type]: {...assumptions[type], saasPrice: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-xs font-bold text-center" />
+                                            </div>
+                                            <div className="space-y-1">
+                                                <label className="text-[9px] font-bold text-slate-400">עמלת סליקה %</label>
+                                                <input type="number" step="0.1" value={assumptions[type].takeRate} onChange={e => setAssumptions({...assumptions, [type]: {...assumptions[type], takeRate: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-xs text-blue-600 font-bold text-center" />
+                                            </div>
+                                            <div className="space-y-1">
+                                                <label className="text-[9px] font-bold text-slate-400">מחזור GMV</label>
+                                                <input type="number" value={assumptions[type].monthlyGmv} onChange={e => setAssumptions({...assumptions, [type]: {...assumptions[type], monthlyGmv: parseFloat(e.target.value)}})} className="w-full p-2 border rounded bg-white text-xs text-center" />
+                                            </div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </section>
+                        </aside>
+
+                        {/* Summary & P&L Area */}
+                        <div className="xl:col-span-8 space-y-6">
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                                <div className="bg-white p-6 rounded-2xl border-r-8 border-blue-600 shadow-premium">
+                                    <p className="text-[10px] text-slate-400 font-black uppercase mb-1">מכשירים פעילים</p>
+                                    <h4 className="text-3xl font-black text-slate-800">{(pnlData[4]?.base || 0).toLocaleString()}</h4>
+                                    <p className="text-[9px] text-slate-400 font-bold">סוף שנה 5</p>
+                                </div>
+                                <div className="bg-white p-6 rounded-2xl border-r-8 border-green-600 shadow-premium">
+                                    <p className="text-[10px] text-slate-400 font-black uppercase mb-1">רווח גולמי (5 שנים)</p>
+                                    <h4 className="text-3xl font-black text-slate-800">{formatILS(pnlData.reduce((a,b)=>a+b.gp,0))}</h4>
+                                    <p className="text-[9px] text-slate-400 font-bold">רווח תרומה מצטבר</p>
+                                </div>
+                                <div className="bg-white p-6 rounded-2xl border-r-8 border-amber-500 shadow-premium">
+                                    <p className="text-[10px] text-slate-400 font-black uppercase mb-1">Margin ממוצע</p>
+                                    <h4 className="text-3xl font-black text-slate-800">{(pnlData.reduce((a,b)=>a+b.margin,0)/5).toFixed(1)}%</h4>
+                                    <p className="text-[9px] text-slate-400 font-bold">אחוז מהמחזור</p>
+                                </div>
+                            </div>
+
+                            <div className="bg-white rounded-2xl shadow-premium border border-slate-100 overflow-hidden">
+                                <div className="p-5 bg-[#002B5C] flex items-center justify-between border-b border-blue-900">
+                                    <div className="flex items-center gap-3 font-bold text-white uppercase italic">
+                                        <i data-lucide="layout-list" className="w-5 h-5 text-[#FFD700]"></i> תחזית P&L רב-שנתית (אלפי ש"ח)
+                                    </div>
+                                    <div className="text-[10px] text-blue-200 font-bold tracking-widest">Model v2.5.1</div>
+                                </div>
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-sm text-right">
+                                        <thead>
+                                            <tr className="bg-slate-50 text-slate-500 text-[10px] font-black uppercase">
+                                                <th className="p-4 border-l border-slate-100">סעיף תקציבי</th>
+                                                {[1,2,3,4,5].map(y => <th key={y} className="p-4 text-center border-l border-slate-100">שנה {y}</th>)}
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <tr className="bg-blue-50/40 font-bold text-blue-900 border-b">
+                                                <td className="p-4 italic pr-6 underline decoration-blue-200 decoration-2">מצבת מכשירים (Base)</td>
+                                                {pnlData.map(d=><td key={d.year} className="p-4 text-center border-l border-slate-100">{d.base.toLocaleString()}</td>)}
+                                            </tr>
+                                            <tr className="border-b hover:bg-slate-50"><td className="p-4 pr-8 text-slate-600">הכנסות חומרה</td>{pnlData.map(d=><td key={d.year} className="p-4 text-center border-l border-slate-100">{formatK(d.revHw)}</td>)}</tr>
+                                            <tr className="border-b hover:bg-slate-50"><td className="p-4 pr-8 text-slate-600">הכנסות חוזרות (Recurring)</td>{pnlData.map(d=><td key={d.year} className="p-4 text-center border-l border-slate-100">{formatK(d.revRecur)}</td>)}</tr>
+                                            <tr className="bg-[#002B5C] text-white font-black border-t-2 border-[#FFD700]">
+                                                <td className="p-5 text-sm uppercase">רווח תרומה (Contribution)</td>
+                                                {pnlData.map(d=><td key={d.year} className="p-5 text-center text-lg">{formatK(d.gp)}</td>)}
+                                            </tr>
+                                            <tr className="bg-blue-100/30 font-bold text-blue-900 border-b">
+                                                <td className="p-3 text-xs pr-8 italic">Gross Margin %</td>
+                                                {pnlData.map(d=><td key={d.year} className="p-3 text-center border-l border-blue-50">{d.margin.toFixed(1)}%</td>)}
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </main>
+
+                    <footer className="mt-auto p-8 bg-slate-900 text-white text-center border-t-4 border-[#002B5C]">
+                        <p className="text-[11px] font-black tracking-[0.4em] uppercase opacity-40 mb-2">hyp financial modelling framework</p>
+                        <p className="text-[9px] text-slate-500 italic uppercase">Proprietary & Strictly Confidential System</p>
+                    </footer>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
